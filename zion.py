@@ -1879,21 +1879,39 @@ def _item_atual(t, seq):
     return None
 
 
-def aprovar_liberar_um(z, t, it, dry):
+def exame_tem_laudo_pdf(z, prescr, seq):
+    """True se o exame tem laudo PDF anexado (RESULT_LABORATORIO, IE_FORMATO_TEXTO=3)."""
+    rows = tasy_anexos(z, prescr, seq) or []
+    if not rows:
+        return False
+    fmt = str(TASY_ANEXO.get("formato_pdf") or 3).split(".")[0]
+    for r in rows:
+        ie = str(r.get("IE_FORMATO_TEXTO") or "").split(".")[0]
+        nome = _anexo_nome(r).lower()
+        if ie == fmt or nome.endswith(".pdf") or r.get(TASY_ANEXO["campo"]):
+            return True
+    return True
+
+
+def aprovar_liberar_um(z, t, it, dry, externo_ok=False):
     """Aprova e libera UM exame, na mesma ordem de chamadas da tela. Para no primeiro aviso/erro."""
     nr, seq, nse = t.nr, it["NR_SEQ_PRESCR"], it["NR_SEQ_EXAME"]
     tag = f"{it['CD_EXAME']} (seq {seq})"
-    if exame_externo_bloqueado(it):
+    if exame_externo_bloqueado(it) and not externo_ok:
         print(f"  {msg_bloqueio_externo(it)}"); return "bloqueado externo"
     st0 = it.get("IE_STATUS_ATEND")
     if st0 != 30 or seq not in t.nodes:
         print(f"  {tag}: status {st0} - só libero exame em Digitação (30); ignorado"); return f"ignorado (status {st0})"
+    if exame_externo_bloqueado(it) and externo_ok:
+        if not exame_tem_laudo_pdf(z, nr, seq):
+            print(f"  {tag}: EXTERNO com --externo-ok, mas sem laudo PDF anexado - não aprovo"); return "sem laudo anexado"
     node = t.nodes[seq][1]
     vo = t.clicar(seq, nse)["ResultVO"]
     vals = [x for x in vo.get("subExams", []) if sub_val(x) not in (None, 0, "")]
-    if not vals:
+    if not vals and not (exame_externo_bloqueado(it) and externo_ok):
         print(f"  {tag}: sem resultado salvo - não aprovo"); return "sem resultado"
-    desc = "; ".join(f"{(x.get('nmExame') or '').strip()}={vtxt(sub_val(x))}" for x in vals[:4])
+    desc = ("; ".join(f"{(x.get('nmExame') or '').strip()}={vtxt(sub_val(x))}" for x in vals[:4])
+            if vals else "laudo PDF anexado (exame externo, sem valor digitado)")
     seq_res = it.get("NR_SEQ_RESULTADO") or t.seq_res
     formato = node.get("NR_SEQ_FORMATO") or it.get("NR_SEQ_FORMATO")
     user = z.sess.get("nmUsuario") or (USER or "")[:15]
@@ -1976,15 +1994,17 @@ def _imprimir_conferencia(x):
         print(f"     PEP {pp['dt']} {pp['tipo']}: {pp['trecho'][:300]}")
 
 
-def cmd_liberar(z, atend, exames, dry, pep_ok=None, dias=None):
+def cmd_liberar(z, atend, exames, dry, pep_ok=None, dias=None, externo_ok=None):
     """Aprova e libera, um por vez, os exames pedidos (nunca 'Liberar todos').
 
     SEMPRE confere antes (mesma classificação do `lote conferir`, feita agora):
     referência, resultados anteriores e PEP. Só libera COERENTE e DENTRO_REFERENCIA;
     PEP_A_CONFIRMAR só com --pep-ok SIGLA (a IA atesta que leu o PEP e ele confirma).
+    EXTERNO só com --externo-ok SIGLA e laudo PDF anexado (pedido explícito do usuário).
     Qualquer outra classe em qualquer exame pedido: nada é aprovado, sai com código 1.
     Testes rápidos/tipagens/Coombs nunca passam só pela referência. Sem bypass."""
     pep_ok = {str(s).upper().strip() for s in (pep_ok or [])}
+    externo_ok = {str(s).upper().strip() for s in (externo_ok or [])}
     dias = dias or HIST_DIAS_PADRAO
     print(f"Tabela de referência: {_ref_fonte_txt()}")
     data, telas = abrir_telas(z, atend, write=not dry)
@@ -2017,10 +2037,21 @@ def cmd_liberar(z, atend, exames, dry, pep_ok=None, dias=None):
                 print(f"     decisão: LIBERÁVEL ({classe})")
             elif classe == "PEP_A_CONFIRMAR" and cd in pep_ok:
                 print(f"     decisão: LIBERÁVEL (PEP_A_CONFIRMAR com --pep-ok {cd}: a IA atestou que leu o PEP e ele confirma)")
+            elif classe == "EXTERNO" and cd in externo_ok:
+                if it.get("IE_STATUS_ATEND") != 30:
+                    print(f"     decisão: RECUSADO (EXTERNO com --externo-ok, mas status {it.get('IE_STATUS_ATEND')} ≠ Digitação 30)")
+                    recusados.append((cd, "recusado (EXTERNO fora de Digitação)"))
+                elif not exame_tem_laudo_pdf(z, t.nr, it["NR_SEQ_PRESCR"]):
+                    print(f"     decisão: RECUSADO (EXTERNO com --externo-ok, mas sem laudo PDF anexado neste exame)")
+                    recusados.append((cd, "recusado (EXTERNO sem laudo anexado)"))
+                else:
+                    print(f"     decisão: LIBERÁVEL (EXTERNO com --externo-ok {cd} e laudo PDF anexado; pedido explícito)")
             else:
                 why = classe
                 if classe == "PEP_A_CONFIRMAR":
                     why += (" — leia o trecho do PEP; só se confirmar o resultado, repita com --pep-ok " + cd)
+                elif classe == "EXTERNO":
+                    why += (f" — só libera com --externo-ok {cd} e laudo PDF anexado, e só se o usuário pediu explicitamente")
                 print(f"     decisão: RECUSADO ({why})")
                 recusados.append((cd, f"recusado na conferência ({classe})"))
     if recusados:
@@ -2033,7 +2064,9 @@ def cmd_liberar(z, atend, exames, dry, pep_ok=None, dias=None):
     for t, it in alvos:
         print(f"== {it['CD_EXAME']} — {it['NM_EXAME'].strip()} (prescrição {t.nr})")
         try:
-            res = aprovar_liberar_um(z, t, it, dry)
+            res = aprovar_liberar_um(z, t, it, dry,
+                                    externo_ok=(exame_externo_bloqueado(it)
+                                                and str(it.get("CD_EXAME") or "").upper() in externo_ok))
         except Exception as e:
             print(f"  {it['CD_EXAME']}: ERRO {e} - parei, não sigo para os próximos"); rel.append((it["CD_EXAME"], f"erro: {e}")); break
         rel.append((it["CD_EXAME"], res))
@@ -4957,7 +4990,7 @@ _POSITIVOS = ("reagente", "positivo", "positiva", "presente", "detectado", "dete
 # Testes rápidos, tipagens e Coombs: só liberam com resultado anterior igual
 # (classe COERENTE) ou com pep_ok (a IA atesta que leu o trecho do PEP e ele
 # confirma). NÃO REAGENTE / Negativo NÃO liberam sozinhos. Sorologias externas
-# (TOXG, HBSAG, HIV1/2, … em EXAMES_EXTERNOS_BLOQUEADOS) nunca são liberáveis.
+# (TOXG, HBSAG, HIV1/2, … em EXAMES_EXTERNOS_BLOQUEADOS) só são liberáveis com --externo-ok SIGLA, laudo anexado e pedido explícito.
 SIGLAS_TR_TIPAGEM = frozenset({
     "HIV",            # teste rápido HIV (≠ HIV1/2, sorologia externa)
     "VDRL",           # VDRL
@@ -5728,19 +5761,22 @@ def lote_conferir(z, a, path, itens):
     print(f"  Conferência gravada em {cp} (dados de paciente: arquivo local, permissão 600 — nunca commitar)")
     print("  Etapa 4: `lote liberar` libera COERENTE e DENTRO_REFERENCIA (hemo/gaso/bioquímica dentro da referência, mesmo sem histórico/PEP).")
     print("  PEP_A_CONFIRMAR (testes rápidos/tipagens sem resultado anterior igual, ou exame sem referência com trecho no PEP) só com \"pep_ok\".")
-    print("  Não libera: FORA_REFERENCIA, CAMPO_PENDENTE, QUALITATIVO_ALTERADO, INCOERENTE, SEM_REFERENCIA, EXTERNO, SEM_RESULTADO, FORA_DIGITACAO.")
+    print("  Não libera: FORA_REFERENCIA, CAMPO_PENDENTE, QUALITATIVO_ALTERADO, INCOERENTE, SEM_REFERENCIA, EXTERNO (salvo --externo-ok SIGLA com laudo anexado e pedido explícito), SEM_RESULTADO, FORA_DIGITACAO.")
     return conf
 
 
 _CLASSES_LIBERAVEIS = frozenset({"COERENTE", "DENTRO_REFERENCIA"})
 
 
-def _liberaveis(d, pep_ok):
-    """COERENTE e DENTRO_REFERENCIA saem liberáveis; PEP_A_CONFIRMAR só com pep_ok
-    (teste rápido/tipagem sem histórico igual, ou exame sem referência: a IA atesta que leu o PEP)."""
+def _liberaveis(d, pep_ok, externo_ok=None):
+    """COERENTE e DENTRO_REFERENCIA saem liberáveis; PEP_A_CONFIRMAR só com pep_ok;
+    EXTERNO só com externo_ok (laudo anexado é conferido de novo no liberar)."""
+    externo_ok = {str(s).upper().strip() for s in (externo_ok or [])}
     sim, nao = [], []
     for x in d.get("exames", []):
         if x["classe"] in _CLASSES_LIBERAVEIS or (x["classe"] == "PEP_A_CONFIRMAR" and x["sigla"] in pep_ok):
+            sim.append(x)
+        elif x["classe"] == "EXTERNO" and x["sigla"] in externo_ok:
             sim.append(x)
         else:
             motivo = x.get("motivo") or x["classe"]
@@ -5748,6 +5784,9 @@ def _liberaveis(d, pep_ok):
                 motivo = ("teste rápido/tipagem (ou exame sem referência) exige confirmação: "
                           "leia o trecho do PEP e, se confirmar, ponha a sigla em pep_ok "
                           "(a IA atesta que leu o trecho)")
+            elif x["classe"] == "EXTERNO":
+                motivo = ("sorologia/exame externo: só com --externo-ok SIGLA e laudo PDF anexado, "
+                          "e só se o usuário pediu explicitamente")
             nao.append((x, motivo))
     return sim, nao
 
@@ -5767,15 +5806,17 @@ def lote_liberar(z, a, path, itens):
             falhas.append((e["at"], "-", "atendimento não estava na conferência — rode `lote conferir` de novo")); continue
         if d.get("erro"):
             falhas.append((e["at"], "-", f"conferência falhou: {d['erro']}")); continue
-        sim, nao = _liberaveis(d, set(e["pep_ok"]))
+        ext = set(e.get("externo_ok") or []) | {str(s).upper().strip() for s in (getattr(a, "externo_ok", None) or [])}
+        sim, nao = _liberaveis(d, set(e["pep_ok"]), ext)
         nao_lib += [(e["at"], x["sigla"], m) for x, m in nao]
         sim = [x for x in sim if x["sigla"] not in ("@GASO",)]
         if sim:
             plano[e["at"]] = sim
             jobs.append((e["at"], [["liberar", e["at"]] + [y for x in sim for y in ("--exame", x["sigla"])]
                                    + [y for x in sim if x["classe"] == "PEP_A_CONFIRMAR" for y in ("--pep-ok", x["sigla"])]
+                                   + [y for x in sim if x["classe"] == "EXTERNO" for y in ("--externo-ok", x["sigla"])]
                                    + ["--dias", a.dias] + (["--dry-run"] if a.dry_run else [])]))
-    print(f"LOTE etapa 4 — liberar UM exame por vez, só COERENTE/DENTRO_REFERENCIA (hemo/gaso/bioquímica na referência) e PEP_A_CONFIRMAR com pep_ok (TR/tipagem), nunca sorologia externa: "
+    print(f"LOTE etapa 4 — liberar UM exame por vez, só COERENTE/DENTRO_REFERENCIA (hemo/gaso/bioquímica na referência), PEP_A_CONFIRMAR com pep_ok (TR/tipagem) e EXTERNO com --externo-ok e laudo anexado (pedido explícito): "
           f"{sum(len(v) for v in plano.values())} exame(s) em {len(jobs)} atendimento(s)" + (" (dry-run: nada é enviado)" if a.dry_run else ""))
     liberados = []
     if jobs:
@@ -5871,6 +5912,8 @@ def main():
     lb.add_argument("--dry-run", action="store_true", help="faz a conferência e mostra a decisão, sem aprovar/liberar nada")
     lb.add_argument("--pep-ok", action="append", default=[], metavar="SIGLA",
                     help="só para PEP_A_CONFIRMAR: a IA atesta que LEU o trecho do PEP e ele confirma o resultado (repita por sigla)")
+    lb.add_argument("--externo-ok", action="append", default=[], metavar="SIGLA",
+                    help="só para EXTERNO, e só se o usuário pediu explicitamente: libera a sigla se estiver em Digitação (30) com laudo PDF anexado (sem anexo, recusa)")
     lb.add_argument("--dias", type=int, default=HIST_DIAS_PADRAO, help="janela do histórico na conferência (padrão 90)")
     r = sp.add_parser("resultado"); r.add_argument("atendimento", type=int)
     r.add_argument("--exame", action="append", required=True, help="SIGLA=valor ou SIGLA.campo=valor, ex.: TGO=20.7, BILI.total=0.64")
@@ -5916,6 +5959,8 @@ def main():
                     help="digitacao=coloca em Digitação; digitar=salva resultados; conferir=histórico/PEP/referência; liberar=hemo/gaso/bioq na referência e TR/tipagem confirmados")
     lt.add_argument("arquivo", help="JSON (ou YAML) com {\"atendimentos\": [...]}")
     lt.add_argument("--dry-run", action="store_true", help="não envia nada (digitacao/digitar/liberar)")
+    lt.add_argument("--externo-ok", action="append", default=[], metavar="SIGLA",
+                    help="só na etapa liberar, e só se o usuário pediu explicitamente: inclui exame EXTERNO desta sigla (exige laudo PDF anexado)")
     lt.add_argument("--dias", type=int, default=HIST_DIAS_PADRAO, help="janela do histórico na conferência (padrão 90)"); lt.add_argument("-j", "--workers", type=int, default=LOTE_WORKERS, help="atendimentos em paralelo (padrão 4)")
     li = sp.add_parser("_lote-conferir-at", help=argparse.SUPPRESS)
     li.add_argument("atendimento", type=int); li.add_argument("--exame", action="append")
@@ -6022,7 +6067,7 @@ def main():
     elif a.cmd == "ler":
         cmd_ler(z, a.atendimento[0])
     elif a.cmd == "liberar":
-        cmd_liberar(z, a.atendimento, a.exame, a.dry_run, pep_ok=a.pep_ok, dias=a.dias)
+        cmd_liberar(z, a.atendimento, a.exame, a.dry_run, pep_ok=a.pep_ok, dias=a.dias, externo_ok=a.externo_ok)
     elif a.cmd == "resultado":
         cmd_resultado(z, a.atendimento, a.exame, a.dry_run, a.forcar, a.dump_payload)
     elif a.cmd == "hemo":

@@ -49,14 +49,15 @@ Siga todas, sempre. Se uma regra do usuário for mais restrita, vale a do usuár
 ### 1.4 Regras de liberação
 
 > **O que está liberável DEVE ser liberado.** Quando o usuário pediu para liberar (ou o fluxo completo), todo exame que a conferência classificou como **`DENTRO_REFERENCIA` ou `COERENTE`** **deve** ser liberado com `python3 zion.py liberar AT --exame SIGLA` (ou `lote liberar ARQ`). **Não precisa de PEP nem de resultado anterior** para isso: a referência (Tasy + tabela do laboratório, seção 3A) basta. Não deixe exame liberável parado "por cautela". Digitar e conferir **não** liberam nada.
-> - `--pep-ok` é só para `PEP_A_CONFIRMAR`. Nas outras classes não liberáveis, deixe digitado e avise o usuário com o motivo que o CLI imprimiu.
+> - `--pep-ok` é só para `PEP_A_CONFIRMAR`. `--externo-ok` é só para `EXTERNO`, e **só** quando o usuário pediu explicitamente para liberar aquele exame (com laudo PDF anexado). Nas outras classes não liberáveis, deixe digitado e avise o usuário com o motivo que o CLI imprimiu.
 > - Antes de liberar, a primeira linha do `liberar`/`lote conferir` deve mostrar `Tabela de referência: .../referencias.json (50 exames)`. Se aparecer `EMBUTIDA` ou `!!! ATENÇÃO`, faça `git pull` no clone e rode de lá.
 
 | Tipo de exame | Libera quando | Senão |
 |---|---|---|
 | **Testes rápidos** (HIV, VDRL, TRS/sífilis, hepatites TR, TRTOXO, qualquer sigla `TR*`) e **tipagem / fator Rh / Coombs** (GP-TIP, TIP, ABO, COOI, COOD, CI, CD) | Resultado anterior **igual** **ou** confirmação lida no PEP. Vale também para NÃO REAGENTE / Negativo. | Só digitar e salvar. Não liberar. Avisar o usuário. |
 | **Hemograma, gasometria, bioquímica** (HC, GASV/GASA, CREA, UREA, NA+, K+, TGO, PCR, TAP…) | Dentro da referência (Tasy e tabela do laboratório, seção 3A), mesmo sem resultado anterior e sem PEP. | Fora da referência ou incoerente com o anterior/PEP: só digitar e salvar. Não aprovar, não liberar. Avisar o usuário. |
-| **Sorologia externa** (DB Diagnósticos), exame **sem resultado**, exame **fora de Digitação** | **Nunca.** | — |
+| **Sorologia externa** (DB Diagnósticos) | **Só** se o usuário pediu **explicitamente** para liberar aquele exame, com `liberar AT --exame SIGLA --externo-ok SIGLA` (ou `lote liberar … --externo-ok SIGLA`), o exame está em Digitação (30) e o laudo PDF já está anexado naquele exame (`db-anexar`). Sem anexo, recusa. Não digite valor de sorologia. | Sem pedido explícito, sem `--externo-ok` ou sem PDF: só anexar, não liberar. |
+| Exame **sem resultado**, exame **fora de Digitação** | **Nunca.** | — |
 - Um exame por vez. **Nunca** "Liberar todos".
 - Depois de liberar, confirme status 40 na saída do CLI.
 
@@ -169,11 +170,11 @@ Vários atendimentos com comandos avulsos: rode cada etapa para todos (`digitaca
 | `QUALITATIVO_ALTERADO` | Qualitativo alterado (REAGENTE/Positivo) | Não | Fica digitado. Avisar |
 | `INCOERENTE` | Diverge do anterior (mudança > 50%, passou a crítico, qualitativo diferente) ou o PEP diz o contrário | Não | Fica digitado. Avisar com o motivo; conferir se houve erro de digitação |
 | `SEM_REFERENCIA` | Sem referência determinável e sem trecho no PEP | Não | Fica digitado. Avisar |
-| `EXTERNO` | Sorologia do DB Diagnósticos | Nunca | Só anexar PDF (`db-anexar`) |
+| `EXTERNO` | Sorologia do DB Diagnósticos | **Só com `--externo-ok SIGLA`**, laudo PDF anexado e **pedido explícito** do usuário | Sem isso: só anexar (`db-anexar`), não liberar |
 | `SEM_RESULTADO` | Nada salvo no exame | Nunca | Digitar (etapa 2) ou avisar que falta no papel |
 | `FORA_DIGITACAO` | Status diferente de 30 | Nunca | Ver `listar`; colocar em Digitação se o usuário pedir |
 | `NAO_ENCONTRADO` | Sigla do arquivo não está em Digitação no atendimento | Nunca | Conferir a sigla/atendimento e avisar |
-- `pep_ok` só vale para `PEP_A_CONFIRMAR`. Não destrava `FORA_REFERENCIA`, `CAMPO_PENDENTE`, `INCOERENTE`, `QUALITATIVO_ALTERADO`, `SEM_REFERENCIA` nem as classes "nunca".
+- `pep_ok` só vale para `PEP_A_CONFIRMAR`. `--externo-ok` só vale para `EXTERNO` (com laudo anexado e pedido explícito). Nenhum dos dois destrava `FORA_REFERENCIA`, `CAMPO_PENDENTE`, `INCOERENTE`, `QUALITATIVO_ALTERADO`, `SEM_REFERENCIA`, `SEM_RESULTADO`, `FORA_DIGITACAO` ou `NAO_ENCONTRADO`.
 - Com `historico` (avulso) não há classe: aplique você a mesma tabela lendo os alertas (`AVISO: sem resultado anterior`, `mudança grande`, `passou a faixa crítica`, `AVISO: sem evolução clínica compatível`) e a referência.
 
 Listas de siglas no código (`zion.py`): `SIGLAS_TR_TIPAGEM` (+ qualquer sigla `TR*` e nomes com "teste rápido", "tipagem", "coombs", "fator rh", "grupo/tipo sanguíneo", "vdrl", "sífilis"), `SIGLAS_HEMO`, `GASO_SIGLAS`, `SIGLAS_BIOQUIMICA`, `EXAMES_EXTERNOS_BLOQUEADOS`.
@@ -350,15 +351,16 @@ python3 zion.py historico 100001 100002
 python3 zion.py historico 100001 --exame VDRL --exame HIV --notas 3
 ```
 
-### `liberar AT --exame SIGLA [--exame SIGLA ...] [--pep-ok SIGLA ...] [--dias 90] [--dry-run]` — G
+### `liberar AT --exame SIGLA [--exame SIGLA ...] [--pep-ok SIGLA ...] [--externo-ok SIGLA ...] [--dias 90] [--dry-run]` — G
 1. **Primeiro confere** (só leitura), na hora, cada exame pedido: mesma classificação do `lote conferir` (seção 3) — referência, resultados anteriores e PEP. Imprime para cada exame: classe, motivo, valores, campos dentro/fora da referência, resultados anteriores, incoerências e trechos do PEP, e a **decisão** (LIBERÁVEL / RECUSADO).
-2. Liberável: `DENTRO_REFERENCIA`, `COERENTE`, e `PEP_A_CONFIRMAR` **só** se a sigla vier em `--pep-ok`.
+2. Liberável: `DENTRO_REFERENCIA`, `COERENTE`; `PEP_A_CONFIRMAR` **só** se a sigla vier em `--pep-ok`; `EXTERNO` **só** com `--externo-ok SIGLA`, laudo PDF anexado e pedido explícito do usuário.
 3. Testes rápidos, tipagens e Coombs **nunca** passam só pela referência: precisam de resultado anterior igual (`COERENTE`) ou `--pep-ok`.
 4. Se **qualquer** exame pedido for recusado: **nada** é aprovado, o CLI imprime `Resumo: SIGLA: recusado na conferência (CLASSE)` e sai com código 1.
 5. Se todos forem liberáveis: aprova (35) e libera (40) **um exame por vez**, como na tela; no primeiro aviso/erro/consistência para e não segue. Nunca "Liberar todos".
 6. `--dry-run`: faz a conferência e mostra a decisão, sem aprovar nem liberar.
 7. `--pep-ok SIGLA`: você atesta que **leu** o trecho do PEP e ele confirma o resultado. Nunca use "por garantia". Não destrava `FORA_REFERENCIA`, `CAMPO_PENDENTE`, `INCOERENTE`, `QUALITATIVO_ALTERADO`, `SEM_REFERENCIA`, `EXTERNO`, `SEM_RESULTADO`, `FORA_DIGITACAO`, `NAO_ENCONTRADO`.
-8. Não existe opção para pular a conferência.
+8. `--externo-ok SIGLA`: **só** quando o usuário pediu explicitamente para liberar aquele exame de laboratório externo. Libera a sigla se estiver em Digitação (30) e tiver laudo PDF anexado naquele exame. Sem anexo, recusa. Sem a opção, `EXTERNO` continua recusado. Não digite valor de sorologia (só anexar). Não use "por garantia".
+9. Não existe opção para pular a conferência.
 - Ficou em 35 (aprovado, não liberado): avise o usuário para conferir na tela.
 ```bash
 python3 zion.py liberar 100001 --exame CREA --dry-run
@@ -382,7 +384,7 @@ python3 zion.py conferir --at 100001 100002
 | `digitacao` | G | `digitacao` de todos os `at` |
 | `digitar` | G | para cada `at`: `resultado` → `hemo` → `gaso`, sem histórico; unifica HGB/HCT (maior) se houver `hemo` e `gaso` |
 | `conferir` | L | classifica cada exame do arquivo (seção 3); grava `ARQ.conferencia.json` (permissão 600) |
-| `liberar` | G | exige conferência de ≤ 60 min; libera só `COERENTE`, `DENTRO_REFERENCIA` e `PEP_A_CONFIRMAR` com `pep_ok` (passado como `--pep-ok`); cada `liberar` ainda **refaz a conferência na hora** e recusa o que mudou; um exame por vez; resumo único |
+| `liberar` | G | exige conferência de ≤ 60 min; libera só `COERENTE`, `DENTRO_REFERENCIA`, `PEP_A_CONFIRMAR` com `pep_ok` e `EXTERNO` com `--externo-ok` (laudo anexado, pedido explícito); cada `liberar` ainda **refaz a conferência na hora** e recusa o que mudou; um exame por vez; resumo único |
 - `--dry-run` vale para `digitacao`, `digitar` e `liberar`.
 - Atendimentos rodam em paralelo; um com erro não para os outros; saída agrupada por atendimento.
 - `lote conferir`/`liberar` só olham as siglas que estão no arquivo (hemo = HC; gaso = exames de gasometria).
