@@ -4265,7 +4265,8 @@ class EDB:
             key = next((k for k in info if k.endswith("/" + fname)), None)
             if not key:
                 continue
-            js = self.s.get(base + key + info[key], timeout=60).text
+            # o portal passou a responder 406 se o Accept for so application/json (cabecalho da sessao)
+            js = self.s.get(base + key + info[key], headers={"Accept": "*/*"}, timeout=60).text
             for m in re.finditer(r'callServerAction\("(\w+)", "(screenservices/[^"]+)", "([^"]+)"', js):
                 api.setdefault(m.group(1), {"url": m.group(2), "ver": m.group(3)})
         falt = [k for k in EDB_ACTIONS if k not in api]
